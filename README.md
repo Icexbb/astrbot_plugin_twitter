@@ -182,7 +182,7 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_fxtwitter_api_base` | `https://api.fxtwitter.com` | FxTwitter API 地址（仅 `fxtwitter` 模式使用） |
 | `twitter_poll_interval` | `5` | 自动轮询间隔（分钟），建议不低于 `3` |
 | `twitter_poll_max_tweets_per_user` | `5` | 每位推主每轮最多推送条数（有效范围 `1–500`） |
-| `twitter_text_render_mode` | `text` | 正文呈现方式：`text` 文字，或 `screenshot` 仿 X 截图 |
+| `twitter_text_render_mode` | `text` | 正文呈现方式：`text` 文字，`screenshot` 仿 X 截图，或 `both` 同时发送文字与截图 |
 | `twitter_translate_enabled` | `false` | 是否自动翻译推文正文 |
 
 <details>
@@ -206,7 +206,7 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | --- | --- | --- |
 | `twitter_use_node` | `true` | QQ 单条推文使用合并转发；Telegram 按帖发送图片相册与文字 |
 | `twitter_no_text` | `false` | 推文含媒体时不输出文字正文 |
-| `twitter_text_render_mode` | `text` | `text` 文字推送，或 `screenshot` 仿 X 时间线截图 |
+| `twitter_text_render_mode` | `text` | `text` 文字推送，`screenshot` 仿 X 时间线截图，或 `both` 同时发送文字与截图 |
 | `twitter_screenshot_theme` | `dark` | 截图主题：`dark` 暗色或 `light` 亮色（仅截图模式生效） |
 | `twitter_send_media_separately` | `true` | 在正文或截图之外继续发送原图、视频及降级链接；关闭后仅保留正文或截图内预览 |
 | `twitter_image_quality` | `orig` | 图片清晰度：`orig` 原图，或 `large` 缩略图 |
