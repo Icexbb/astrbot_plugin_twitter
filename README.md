@@ -197,6 +197,7 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_nitter_url` | 空 | 自定义 Nitter 镜像站地址，如 `https://nitter.net` |
 | `twitter_proxy` | 空 | 可选 HTTP / SOCKS5 代理，如 `http://127.0.0.1:7890` |
 | `twitter_pre_download_media` | `false` | 配置代理后预下载推文图片、视频封面及不超过 30 MB 的视频；失败时自动回退原始 URL |
+| `twitter_gif_media_type` | `video` | GIF 按视频发送，或通过 `image` 模式使用 ffmpeg 转为循环图片；失败时使用封面 |
 | `twitter_poll_interval` | `5` | 轮询间隔（分钟），建议不低于 `3` |
 | `twitter_poll_max_tweets_per_user` | `5` | 每位推主每轮最多按序推送条数（范围 `1–500`），剩余积压留待下轮 |
 

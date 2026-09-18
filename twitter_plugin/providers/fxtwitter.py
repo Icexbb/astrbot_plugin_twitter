@@ -483,10 +483,10 @@ class FxTwitterProviderMixin:
 
     def _extract_fxtwitter_media(
         self, status: dict
-    ) -> tuple[list[str], list[str], list[dict]]:
+    ) -> tuple[list[str], list[str], list[str], list[dict]]:
         media = status.get("media") or {}
         if not isinstance(media, dict):
-            return [], [], []
+            return [], [], [], []
 
         all_entries = media.get("all") or []
         photos = media.get("photos") or []
@@ -513,19 +513,23 @@ class FxTwitterProviderMixin:
                 image_urls.append(image_url)
 
         video_urls: list[str] = []
+        gif_urls: list[str] = []
         video_previews: list[dict] = []
         for video in self._deduplicate_media_entries(videos):
             video_url = self._select_fxtwitter_video_url(video)
-            if video_url and video_url not in video_urls:
-                video_urls.append(video_url)
+            media_type = str(video.get("type") or "").strip().lower()
+            target_urls = gif_urls if media_type == "gif" else video_urls
+            if video_url and video_url not in target_urls:
+                target_urls.append(video_url)
             poster = str(video.get("thumbnail_url") or "").strip()
             if poster and not any(item.get("poster") == poster for item in video_previews):
-                video_previews.append(
-                    {
-                        "poster": poster,
-                        "duration": self._format_duration(video.get("duration")),
-                    }
-                )
+                preview = {
+                    "poster": poster,
+                    "duration": self._format_duration(video.get("duration")),
+                }
+                if media_type == "gif":
+                    preview["media_type"] = "gif"
+                video_previews.append(preview)
 
         external = media.get("external") or {}
         if isinstance(external, dict):
@@ -538,9 +542,9 @@ class FxTwitterProviderMixin:
                 f"检测到 FxTwitter 直播/广播 @{(status.get('author') or {}).get('screen_name', '')}/"
                 f"{status.get('id', '')}，过滤媒体内容"
             )
-            return [], [], []
+            return [], [], [], []
 
-        return image_urls, video_urls, video_previews
+        return image_urls, video_urls, gif_urls, video_previews
 
     def _extract_fxtwitter_card(self, status: dict) -> Optional[dict]:
         """从 FxTwitter 状态对象中提取标准化链接卡片。"""
@@ -588,7 +592,7 @@ class FxTwitterProviderMixin:
         author = status.get("author") or {}
         if not isinstance(author, dict):
             author = {}
-        images, videos, previews = self._extract_fxtwitter_media(status)
+        images, videos, gifs, previews = self._extract_fxtwitter_media(status)
         username = str(author.get("screen_name") or fallback_username).lstrip("@")
         result = {
             "author": str(author.get("name") or author.get("screen_name") or ""),
@@ -601,6 +605,7 @@ class FxTwitterProviderMixin:
             "text": str(status.get("text") or ""),
             "images": images,
             "videos": videos,
+            "gifs": gifs,
             "video_previews": previews,
             "card": self._extract_fxtwitter_card(status),
         }

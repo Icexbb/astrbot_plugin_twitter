@@ -181,28 +181,56 @@ class NitterProviderMixin:
                 video, container
             ):
                 continue
-            for source in video.find_all("source"):
-                src = source.get("src", "")
-                if src:
-                    src = self._absolute_url(src)
-                    if src not in seen_urls:
-                        seen_urls.add(src)
-                        videos.append(src)
-
-            src = video.get("src", "")
-            if src:
-                src = self._absolute_url(src)
+            for src in self._extract_video_element_urls(video):
                 if src not in seen_urls:
                     seen_urls.add(src)
                     videos.append(src)
-
-            data_url = video.get("data-url", "")
-            if data_url:
-                data_url = self._absolute_url(data_url)
-                if data_url not in seen_urls:
-                    seen_urls.add(data_url)
-                    videos.append(data_url)
         return videos
+
+    def _extract_video_element_urls(self, video: Tag) -> list[str]:
+        urls: list[str] = []
+        for source in video.find_all("source"):
+            src = source.get("src", "")
+            if src:
+                urls.append(self._absolute_url(src))
+
+        for attribute in ("src", "data-url"):
+            src = video.get(attribute, "")
+            if src:
+                urls.append(self._absolute_url(src))
+
+        return list(dict.fromkeys(url for url in urls if url))
+
+    @staticmethod
+    def _looks_like_gif_url(url: str) -> bool:
+        return urlsplit(str(url or "")).path.lower().endswith(".gif")
+
+    def _is_gif_video_element(self, video: Tag, urls: list[str]) -> bool:
+        marker = " ".join(
+            str(video.get(attribute, ""))
+            for attribute in ("type", "data-type", "data-media-type", "class")
+        ).lower()
+        return "gif" in marker or any(self._looks_like_gif_url(url) for url in urls)
+
+    def _extract_gif_urls(
+        self, container: Tag, include_nested_quotes: bool = False
+    ) -> list[str]:
+        """提取可识别为 GIF 的媒体 URL，兼容 Nitter 显式标记和 .gif URL。"""
+        gifs: list[str] = []
+        seen_urls: set[str] = set()
+        for video in container.select("div.attachment video"):
+            if not include_nested_quotes and self._is_nested_quote_element(
+                video, container
+            ):
+                continue
+            urls = self._extract_video_element_urls(video)
+            if not self._is_gif_video_element(video, urls):
+                continue
+            for url in urls:
+                if url not in seen_urls:
+                    seen_urls.add(url)
+                    gifs.append(url)
+        return gifs
 
     def _extract_video_previews(
         self, container: Tag, include_nested_quotes: bool = False
@@ -219,7 +247,12 @@ class NitterProviderMixin:
             poster = self._absolute_url(video.get("poster", ""))
             if poster and poster not in seen_posters:
                 seen_posters.add(poster)
-                previews.append({"poster": poster, "duration": ""})
+                preview = {"poster": poster, "duration": ""}
+                if self._is_gif_video_element(
+                    video, self._extract_video_element_urls(video)
+                ):
+                    preview["media_type"] = "gif"
+                previews.append(preview)
 
         overlay_elems = container.select("div.video-overlay")
         for overlay in overlay_elems:
@@ -248,16 +281,18 @@ class NitterProviderMixin:
         self, container: Tag, include_nested_quotes: bool = False
     ) -> dict:
         """附加媒体分别降级，单项解析失败不丢弃正文或其他媒体。"""
-        media = {"images": [], "videos": [], "video_previews": []}
+        media = {"images": [], "videos": [], "gifs": [], "video_previews": []}
         for key, extract in (
             ("images", self._extract_images),
             ("videos", self._extract_videos),
+            ("gifs", self._extract_gif_urls),
             ("video_previews", self._extract_video_previews),
         ):
             try:
                 media[key] = extract(container, include_nested_quotes=include_nested_quotes)
             except Exception as exc:
                 logger.warning(f"解析 Nitter {key} 失败，跳过该附加媒体: {exc}")
+        media["videos"] = [url for url in media["videos"] if url not in media["gifs"]]
         return media
 
     def _has_verified_badge(
@@ -522,13 +557,14 @@ class NitterProviderMixin:
                     f"过滤所有媒体内容"
                 )
                 result["videos"] = []
+                result["gifs"] = []
                 result["images"] = []
                 result["video_previews"] = []
 
             # 检测视频附件但未提取到视频URL的情况
             if not is_live_stream:
                 video_overlays = main_tweet.select("div.video-overlay")
-                if video_overlays and not result["videos"]:
+                if video_overlays and not result["videos"] and not result["gifs"]:
                     logger.warning(
                         f"检测到视频附件但未提取到视频URL，"
                         f"可能 Nitter 实例({self.nitter_url})禁用了视频播放。"
@@ -566,7 +602,7 @@ class NitterProviderMixin:
                     "tweet_id": quote_id_match.group(1) if quote_id_match else "",
                     "text": quote_text_elem.get_text(strip=True) if quote_text_elem else "",
                     "card": None,
-                    **({"images": [], "videos": [], "video_previews": []}
+                    **({"images": [], "videos": [], "gifs": [], "video_previews": []}
                        if quote_live_stream else self._extract_nitter_media(
                            quote_elem, include_nested_quotes=True,
                        )),

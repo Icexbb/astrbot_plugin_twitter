@@ -35,6 +35,10 @@ class Image(_Component):
 
 class Video(_Component):
     @staticmethod
+    def fromBase64(data, **kwargs):
+        return Video(file=f"base64://{data}", **kwargs)
+
+    @staticmethod
     def fromURL(url):
         return Video(file=url)
 
@@ -308,6 +312,7 @@ def _message_settings(plugin_module, **overrides):
         "no_text": False,
         "send_media_separately": True,
         "include_tweet_link": False,
+        "gif_media_type": "video",
         "text_render_mode": "screenshot",
         "screenshot_theme": "dark",
         "video_max_size_mb": 256,
