@@ -16,11 +16,16 @@ from astrbot.api.message_components import Node, Nodes, Plain
 from astrbot.api.star import Context, Star, StarTools
 
 from .twitter_plugin.services import (
+    DEFAULT_LINK_REACTION_EMOJI_ID,
     PollingService,
     PollingSettings,
     SubscriptionService,
+    TRANSLATE_PRESENTATION_REPLACE,
+    TRANSLATE_PRESENTATION_SEPARATE,
     TweetDeliveryService,
     TweetDeliverySettings,
+    TweetLinkReactionService,
+    TweetLinkReactionSettings,
     TweetMessageService,
     TweetMessageSettings,
 )
@@ -96,6 +101,22 @@ def _llm_tool(**kwargs):
 
         return passthrough
     return factory(**kwargs)
+
+
+def _normalize_link_reaction_emoji_id(value: Any) -> int:
+    """规范链接解析表情 ID，非法值回退为默认表情。"""
+    try:
+        emoji_id = int(str(value).strip())
+    except (TypeError, ValueError):
+        emoji_id = 0
+    if emoji_id > 0:
+        return emoji_id
+
+    logger.warning(
+        f"未知推文链接解析表情 ID: {value!r}，"
+        f"已回退为 {DEFAULT_LINK_REACTION_EMOJI_ID}"
+    )
+    return DEFAULT_LINK_REACTION_EMOJI_ID
 
 
 class TwitterPlugin(Star):
@@ -181,6 +202,16 @@ class TwitterPlugin(Star):
                 "content_filter",
                 "twitter_link_recognition_enabled",
                 LINK_RECOGNITION_MODE_AUTO,
+            )
+        )
+        self.link_reaction_enabled = bool(
+            self._cfg("content_filter", "twitter_link_reaction_enabled", True)
+        )
+        self.link_reaction_emoji_id = _normalize_link_reaction_emoji_id(
+            self._cfg(
+                "content_filter",
+                "twitter_link_reaction_emoji_id",
+                DEFAULT_LINK_REACTION_EMOJI_ID,
             )
         )
         self.poll_interval = max(
@@ -298,6 +329,25 @@ class TwitterPlugin(Star):
         self.translate_native_lang = str(
             self._cfg("translation", "twitter_translate_native_lang", "zh") or "zh"
         ).strip()
+
+
+        self.translate_presentation = str(
+            self._cfg(
+                "translation",
+                "twitter_translate_presentation",
+                TRANSLATE_PRESENTATION_REPLACE,
+            )
+            or TRANSLATE_PRESENTATION_REPLACE
+        ).strip().lower()
+        if self.translate_presentation not in (
+            TRANSLATE_PRESENTATION_REPLACE,
+            TRANSLATE_PRESENTATION_SEPARATE,
+        ):
+            logger.warning(
+                f"未知推文翻译呈现方式: {self.translate_presentation}，"
+                "已回退为 replace"
+            )
+            self.translate_presentation = TRANSLATE_PRESENTATION_REPLACE
         self.translate_target_lang = str(
             self._cfg(
                 "translation",
@@ -405,6 +455,7 @@ class TwitterPlugin(Star):
                 translate_target_lang=self.translate_target_lang,
                 translate_provider_id=self.translate_provider_id,
                 translate_timeout_seconds=self.translate_timeout_seconds,
+                translate_presentation=self.translate_presentation,
                 translate_custom_prompt_enabled=(
                     self.translate_custom_prompt_enabled
                 ),
@@ -440,6 +491,12 @@ class TwitterPlugin(Star):
                 website_list=tuple(self.website_list),
                 max_tweets_per_user=self.poll_max_tweets_per_user,
             ),
+        )
+        self.link_reaction_service = TweetLinkReactionService(
+            TweetLinkReactionSettings(
+                enabled=self.link_reaction_enabled,
+                emoji_id=self.link_reaction_emoji_id,
+            )
         )
 
         self._webui_controller = None
@@ -627,6 +684,22 @@ class TwitterPlugin(Star):
     @staticmethod
     def _attach_timeline_item_metadata(tweet_info: dict, item: dict) -> None:
         PollingService.attach_timeline_item_metadata(tweet_info, item)
+
+    def _build_separate_translation_chain(
+        self,
+        tweet_info: dict,
+        translated_text: str | None,
+        translate_model: str | None,
+    ) -> list:
+        """构建单列模式下的独立译文消息；未启用或失败时返回空列表。"""
+        builder = getattr(self.message_service, "build_translation_chain", None)
+        if builder is None:
+            return []
+        try:
+            return builder(tweet_info, translated_text, translate_model) or []
+        except Exception as exc:
+            logger.warning(f"构建独立译文消息失败: {exc}")
+            return []
 
     async def _check_all_subscriptions(self) -> None:
         # 不在平台尚未初始化或迁移失败时读取旧会话快照并发送推文。
@@ -1083,7 +1156,19 @@ class TwitterPlugin(Star):
         prepared = self.delivery_service.prepare_event_delivery(
             chain,
             nickname,
+            tweet_info=tweet_info,
+            translated_text=translated_text,
+            translate_model=translate_model,
             **({"use_node": False} if is_telegram_event(event) else {}),
+        )
+        translation_chain = (
+            []
+            if prepared.translation_included
+            else self._build_separate_translation_chain(
+                tweet_info,
+                translated_text,
+                translate_model,
+            )
         )
         if prepared.primary_chain:
             if is_telegram_event(event):
@@ -1091,8 +1176,12 @@ class TwitterPlugin(Star):
                     umo, prepared.primary_chain, username, tweet_info,
                 ):
                     yield event.plain_result("推文主要内容发送失败，请稍后重试")
+                elif translation_chain:
+                    yield event.chain_result(translation_chain)
             else:
                 yield event.chain_result(prepared.primary_chain)
+                if translation_chain:
+                    yield event.chain_result(translation_chain)
         else:
             yield event.plain_result(f"未找到 @{username} 的推文内容")
         await self.delivery_service.send_prepared_videos(
@@ -1113,6 +1202,7 @@ class TwitterPlugin(Star):
         username = match.group(2)
         tweet_id = match.group(3)
         logger.info(f"检测到推文链接: {link}")
+        await self.link_reaction_service.add_parsing_reaction(event)
 
         try:
             tweet_info = await self.twitter_api.get_tweet(username, tweet_id)
@@ -1149,16 +1239,33 @@ class TwitterPlugin(Star):
             prepared = self.delivery_service.prepare_event_delivery(
                 chain,
                 nickname,
+                tweet_info=tweet_info,
+                translated_text=translated_text,
+                translate_model=translate_model,
                 **({"use_node": False} if is_telegram_event(event) else {}),
+            )
+            translation_chain = (
+                []
+                if prepared.translation_included
+                else self._build_separate_translation_chain(
+                    tweet_info,
+                    translated_text,
+                    translate_model,
+                )
             )
             if prepared.primary_chain:
                 if is_telegram_event(event):
-                    if not await self.delivery_service.send_telegram_tweet(
+                    primary_sent = await self.delivery_service.send_telegram_tweet(
                         umo, prepared.primary_chain, username, tweet_info,
-                    ) and report_errors:
+                    )
+                    if primary_sent and translation_chain:
+                        yield event.chain_result(translation_chain)
+                    elif not primary_sent and report_errors:
                         yield event.plain_result("推文主要内容发送失败，请稍后重试")
                 else:
                     yield event.chain_result(prepared.primary_chain)
+                    if translation_chain:
+                        yield event.chain_result(translation_chain)
             elif report_errors and not prepared.videos:
                 yield event.plain_result("未找到可发送的推文内容")
             await self.delivery_service.send_prepared_videos(

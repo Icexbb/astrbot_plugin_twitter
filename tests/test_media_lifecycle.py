@@ -556,6 +556,10 @@ async def test_video_pre_download_uses_base64_within_size_limit(media_plugin_mod
     assert isinstance(component, Video)
     assert component.file == f"base64://{expected}"
     assert component.url == "https://example.com/video.mp4"
+    # 必须绕开 AstrBot 的 Video.to_dict 文件服务注册，否则配置了
+    # callback_api_base 时 base64 内容会被当成文件路径而报错。
+    payload = await component.to_dict()
+    assert payload == {"type": "video", "data": {"file": f"base64://{expected}"}}
 
 
 @pytest.mark.asyncio
@@ -594,7 +598,7 @@ async def test_video_pre_download_skipped_when_size_unknown_or_too_large(
     )
 
     message_module = sys.modules[
-        f"{media_plugin_module.__package__}.services.tweet_message_service"
+        f"{media_plugin_module.__package__}.twitter_plugin.services.tweet_message_service"
     ]
     oversized = await service.build_video_component(
         "https://example.com/big.mp4",
@@ -951,8 +955,9 @@ async def test_both_mode_text_screenshot_and_media(
     )
     assert isinstance(chain[0], Plain)
     assert ("正文译文" in chain[0].text) is (not no_text)
-    assert "quote text" in chain[0].text
-    assert "model" in chain[0].text
+    text = "\n".join(component.text for component in chain if isinstance(component, Plain))
+    assert "quote text" in text
+    assert ("model" in text) is (not no_text)
     assert sum(
         c.text.count("https://x.com/tester/status/123")
         for c in chain if isinstance(c, Plain)

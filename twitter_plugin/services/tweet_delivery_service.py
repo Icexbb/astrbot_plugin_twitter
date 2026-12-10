@@ -37,6 +37,7 @@ class PreparedDelivery:
 
     primary_chain: list
     videos: list[Comp.Video]
+    translation_included: bool = False
 
 
 class DeliveryState(Enum):
@@ -190,20 +191,73 @@ class TweetDeliveryService:
                 plain_chain.append(component)
         return plain_chain, video_parts
 
+    def build_translation_node(
+        self,
+        nickname: str,
+        tweet_info: dict,
+        translated_text: str | None,
+        translate_model: str | None,
+    ) -> Node | None:
+        """单列模式下构建并入合并转发的译文节点；非单列模式返回 None。"""
+        if not getattr(self.messages, "separate_translation_enabled", False):
+            return None
+        builder = getattr(self.messages, "build_translation_chain", None)
+        if builder is None:
+            return None
+        try:
+            content = builder(tweet_info, translated_text, translate_model)
+        except Exception as exc:
+            logger.warning(f"构建独立译文消息失败: {exc}")
+            return None
+        if not content:
+            return None
+        return Node(content=content, name=nickname)
+
+    @staticmethod
+    def insert_translation_node(nodes: list[Node], translation_node: Node) -> None:
+        """把译文节点放在正文节点之后，正文缺失时追加到末尾。"""
+        insert_at = len(nodes)
+        if nodes:
+            first_content = getattr(nodes[0], "content", None) or []
+            if first_content and all(
+                isinstance(part, Comp.Plain) for part in first_content
+            ):
+                insert_at = 1
+        nodes.insert(insert_at, translation_node)
+
     def prepare_event_delivery(
         self,
         chain: list,
         nickname: str,
         *,
         use_node: bool | None = None,
+        tweet_info: dict | None = None,
+        translated_text: str | None = None,
+        translate_model: str | None = None,
     ) -> PreparedDelivery:
         """为测试指令和链接识别准备一致的主消息与视频列表。"""
         use_nodes = self.settings.use_node if use_node is None else use_node
         if use_nodes:
             try:
                 nodes, videos = self.split_chain_for_nodes(chain, nickname)
+                translation_node = (
+                    self.build_translation_node(
+                        nickname,
+                        tweet_info,
+                        translated_text,
+                        translate_model,
+                    )
+                    if tweet_info is not None
+                    else None
+                )
+                if translation_node is not None:
+                    self.insert_translation_node(nodes, translation_node)
                 primary_chain = [Nodes(nodes)] if nodes else []
-                return PreparedDelivery(primary_chain, videos)
+                return PreparedDelivery(
+                    primary_chain,
+                    videos,
+                    translation_included=translation_node is not None,
+                )
             except Exception as exc:
                 logger.warning(
                     f"合并转发构建失败，回退到普通消息链: {exc}"
@@ -492,6 +546,37 @@ class TweetDeliveryService:
             )
         return all(results)
 
+    async def send_translation_message(
+        self,
+        umo: str,
+        tweet_info: dict,
+        translated_text: str | None,
+        translate_model: str | None,
+    ) -> bool:
+        """译文单列模式下补发独立译文消息。
+
+        正文已经送达时译文发送失败只告警，不把整条推文判为失败，避免
+        重试时重复发送正文。
+        """
+        if not getattr(self.messages, "separate_translation_enabled", False):
+            return True
+        builder = getattr(self.messages, "build_translation_chain", None)
+        if builder is None:
+            return True
+        try:
+            chain = builder(tweet_info, translated_text, translate_model)
+        except Exception as exc:
+            logger.warning(f"构建独立译文消息失败: {exc}")
+            return False
+        if not chain:
+            return True
+        try:
+            await self._send_message_checked(umo, MessageChain(chain=chain))
+            return True
+        except Exception as exc:
+            logger.warning(f"独立译文消息发送失败，正文已送达: {exc}")
+            return False
+
     async def push_to_subscribers(
         self,
         username: str,
@@ -774,6 +859,14 @@ class TweetDeliveryService:
                         chain,
                         nickname,
                     )
+                    translation_node = self.build_translation_node(
+                        nickname,
+                        tweet_info,
+                        translated_text,
+                        translate_model,
+                    )
+                    if translation_node is not None:
+                        self.insert_translation_node(nodes, translation_node)
                     if nodes:
                         await self._send_message_checked(
                             umo,
@@ -799,6 +892,13 @@ class TweetDeliveryService:
                             umo, fallback_chain, on_primary_sent=record_sent
                         )
                     )
+                    if sent:
+                        await self.send_translation_message(
+                            umo,
+                            tweet_info,
+                            translated_text,
+                            translate_model,
+                        )
             else:
                 plain_chain, video_parts = self.split_plain_chain_and_videos(
                     chain
@@ -813,6 +913,13 @@ class TweetDeliveryService:
                         primary_sent = await self.send_plain_chain_resilient(
                             umo, plain_chain, on_primary_sent=record_sent,
                         )
+                if primary_sent:
+                    await self.send_translation_message(
+                        umo,
+                        tweet_info,
+                        translated_text,
+                        translate_model,
+                    )
                 video_sent = False
                 for video in video_parts:
                     if await self.send_video_or_fallback(umo, video):
@@ -988,6 +1095,17 @@ class TweetDeliveryService:
                                     cached_tweet.nickname,
                                 )
                             )
+                            translation_node = self.build_translation_node(
+                                cached_tweet.nickname,
+                                cached_tweet.tweet_info,
+                                cached_tweet.translated_text,
+                                cached_tweet.translate_model,
+                            )
+                            if translation_node is not None:
+                                self.insert_translation_node(
+                                    tweet_nodes,
+                                    translation_node,
+                                )
                             prepared.append(
                                 (cached_tweet, tweet_nodes, tweet_videos)
                             )

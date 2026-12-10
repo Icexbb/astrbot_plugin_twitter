@@ -622,23 +622,23 @@ def test_flat_and_grouped_provider_config_are_compatible(provider_plugin_module)
 
 @pytest.mark.parametrize("grouped", [False, True])
 def test_gif_media_type_config_supports_flat_and_grouped(
-    plugin_module, monkeypatch, grouped
+    provider_plugin_module, monkeypatch, grouped
 ):
-    monkeypatch.setattr(plugin_module, "TwitterAPI", lambda **kwargs: object())
+    monkeypatch.setattr(provider_plugin_module, "TwitterAPI", lambda **kwargs: object())
     config = {"twitter_gif_media_type": "image"}
     if grouped:
         config = {"message_format": config}
 
-    plugin = plugin_module.TwitterPlugin(object(), config)
+    plugin = provider_plugin_module.TwitterPlugin(object(), config)
 
     assert plugin.gif_media_type == "image"
     assert plugin.message_service.settings.gif_media_type == "image"
 
 
 @pytest.mark.parametrize("value", [None, "", "invalid"])
-def test_gif_media_type_defaults_to_video(plugin_module, value):
+def test_gif_media_type_defaults_to_video(provider_plugin_module, value):
     config = {} if value is None else {"twitter_gif_media_type": value}
-    plugin = plugin_module.TwitterPlugin(object(), config)
+    plugin = provider_plugin_module.TwitterPlugin(object(), config)
 
     assert plugin.gif_media_type == "video"
 
@@ -1277,15 +1277,24 @@ async def test_test_command_and_link_recognition_share_prepared_delivery(
         def __init__(self):
             self.prepare_calls = 0
 
-        def prepare_event_delivery(self, _chain, _nickname):
+        def prepare_event_delivery(self, _chain, _nickname, **_kwargs):
             self.prepare_calls += 1
             return types.SimpleNamespace(
                 primary_chain=[Plain("prepared")],
                 videos=[],
+                translation_included=False,
             )
 
         async def send_prepared_videos(self, _umo, _videos):
             return None
+
+    class Reactions:
+        def __init__(self):
+            self.events = []
+
+        async def add_parsing_reaction(self, event):
+            self.events.append(event)
+            return True
 
     class Event:
         unified_msg_origin = "session"
@@ -1308,6 +1317,7 @@ async def test_test_command_and_link_recognition_share_prepared_delivery(
     plugin.twitter_api = API()
     plugin.message_service = Messages()
     plugin.delivery_service = Delivery()
+    plugin.link_reaction_service = Reactions()
 
     test_results = [
         result
@@ -1342,6 +1352,8 @@ async def test_test_command_and_link_recognition_share_prepared_delivery(
     assert command_event.stopped is True
     assert duplicate_results == []
     assert plugin.delivery_service.prepare_calls == 3
+    # 自动识别与指令解析各添加一次表情回应；/推特解析 不再被自动识别重复处理。
+    assert len(plugin.link_reaction_service.events) == 2
 
 
 @pytest.mark.asyncio

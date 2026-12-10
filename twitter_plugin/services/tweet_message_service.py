@@ -28,6 +28,9 @@ from ..twitter_article import article_text
 
 HtmlRender = Callable[..., Awaitable[str]]
 
+TRANSLATE_PRESENTATION_REPLACE = "replace"
+TRANSLATE_PRESENTATION_SEPARATE = "separate"
+
 # NapCat 等 OneBot 实现限制单条 WebSocket 消息大小（NapCat 为 50MB），
 # base64 编码使体积膨胀约 1/3，代理预下载视频时预留安全余量。
 VIDEO_PRE_DOWNLOAD_MAX_BYTES = 30 * 1024 * 1024
@@ -42,6 +45,21 @@ class TweetMessageChain(list):
         super().__init__(components)
         self.required_images = tuple(required_images)
         self.group_as_single_node = group_as_single_node
+
+
+class Base64VideoComponent(Comp.Video):
+    """预下载视频直接以 OneBot base64 片段发送。
+
+    AstrBot 4.29 的 ``Video.to_dict()`` 在配置 ``callback_api_base`` 后会把
+    ``base64://`` 内容交给文件服务（``register_file``）当成本地文件注册，
+    短视频抛 ``FileNotFoundError``、长视频抛
+    ``OSError: File name too long``，视频因此必然失败并降级为链接。
+    预下载内容已在本机，不需要文件服务中转，这里直接序列化为 OneBot 的
+    ``base64://`` 片段，由 NapCat 等协议端自行解码。
+    """
+
+    async def to_dict(self) -> dict:
+        return {"type": "video", "data": {"file": self.file}}
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +83,7 @@ class TweetMessageSettings:
     translate_timeout_seconds: int = 60
     translate_method: str = "llm"
     translate_native_lang: str = "zh"
+    translate_presentation: str = TRANSLATE_PRESENTATION_REPLACE
 
 
 @dataclass(slots=True)
@@ -107,6 +126,14 @@ class TweetMessageService:
         self.html_render = html_render
         self.settings = settings
         self.avatar_cache = avatar_cache
+
+    @property
+    def separate_translation_enabled(self) -> bool:
+        """译文是否单列一条消息发送，而不是替换原文。"""
+        return (
+            self.settings.translate_presentation
+            == TRANSLATE_PRESENTATION_SEPARATE
+        )
 
     @staticmethod
     def build_nickname(username: str, screen_name: str) -> str:
@@ -448,7 +475,10 @@ class TweetMessageService:
             return Comp.Video.fromURL(video_url)
 
         encoded = base64.b64encode(data).decode("ascii")
-        return Comp.Video.fromBase64(encoded, url=video_url)
+        return Base64VideoComponent(
+            file=f"base64://{encoded}",
+            url=video_url,
+        )
 
     async def maybe_translate(
         self,
@@ -638,6 +668,32 @@ class TweetMessageService:
         translated, model = await self.maybe_translate({"text": text}, umo)
         return translated if translated is not None else text, model
 
+    def build_translation_chain(
+        self,
+        tweet_info: dict,
+        translated_text: str | None,
+        translate_model: str | None,
+    ) -> list:
+        """构建单列发送的译文消息链；非单列模式或没有译文时返回空列表。"""
+        if not self.separate_translation_enabled:
+            return []
+
+        sections: list[str] = []
+        main_translation = str(translated_text or "").strip()
+        if main_translation:
+            sections.append(main_translation)
+
+        quote = tweet_info.get("quote") or {}
+        quote_translation = str(quote.get("translated_text") or "").strip()
+        if quote_translation:
+            sections.append(f"引用推文译文：\n{quote_translation}")
+
+        if not sections:
+            return []
+        if translate_model:
+            sections.append(f"（由 {translate_model} 翻译自原文）")
+        return [Comp.Plain("\n\n".join(sections))]
+
     async def _translate_with_provider(
         self, text: str, provider_id: str, structured: bool = False,
     ) -> tuple[str, str | None]:
@@ -796,8 +852,13 @@ class TweetMessageService:
         if sub_config is None:
             sub_config = {"r18": True, "media": False, "status": True}
 
-        text = self._display_text(tweet_info, translated_text)
+        separate_translation = self.separate_translation_enabled
+        text = self._display_text(tweet_info, None if separate_translation else translated_text)
         quote = tweet_info.get("quote")
+        quote_translated = (
+            bool((quote or {}).get("translated_text"))
+            and not separate_translation
+        )
         tweet_id = str(tweet_info.get("tweet_id") or "")
         author_username = str(tweet_info.get("username") or username)
         screen_name = str(tweet_info.get("screen_name") or author_username)
@@ -831,7 +892,7 @@ class TweetMessageService:
         text_emitted = not (self.settings.no_text and has_media) and bool(text)
         if text_emitted:
             append_text_section(text)
-            if translate_model and translated_text is not None:
+            if translate_model and translated_text is not None and not separate_translation:
                 append_text_section(f"（由 {translate_model} 翻译自原文）")
 
         await self.append_tweet_media_components(
@@ -842,7 +903,7 @@ class TweetMessageService:
         if quote:
             quote_author_username = str(quote.get("username") or "")
             quote_author = str(quote.get("author") or quote_author_username)
-            quote_text = self._display_text(quote, quote.get("translated_text"))
+            quote_text = self._display_text(quote, quote.get("translated_text") if quote_translated else None)
             quote_display = self.build_author_display(
                 quote_author_username,
                 quote_author,
@@ -850,7 +911,7 @@ class TweetMessageService:
             append_text_section(f"{nickname} 引用了 {quote_display} 的帖子")
             if quote_text:
                 append_text_section(quote_text)
-                if translate_model and quote.get("translated_text"):
+                if translate_model and quote_translated:
                     append_text_section(f"（由 {translate_model} 翻译自原文）")
             await self.append_tweet_media_components(
                 chain, quote, "引用推文",
@@ -965,6 +1026,11 @@ class TweetMessageService:
         if sub_config is None:
             sub_config = {"r18": True, "media": False, "status": True}
 
+        if self.separate_translation_enabled:
+            # 单列模式：截图展示原文，译文由独立消息发送。
+            translated_text = None
+            translate_model = None
+
         chain: list = []
         required_images: list = []
         has_media = self.tweet_has_media(tweet_info)
@@ -972,6 +1038,8 @@ class TweetMessageService:
 
         if render_text_card:
             render_tweet_info = await self.prepare_screenshot_media(tweet_info)
+            if self.separate_translation_enabled:
+                self.strip_quote_translation(render_tweet_info)
 
             context = build_tweet_card_context(
                 username,
@@ -1000,9 +1068,14 @@ class TweetMessageService:
                 sub_config,
                 translated_text=translated_text,
                 translate_model=translate_model,
+                video_max_size_mb=video_max_size_mb,
             )
             # 文本模式首个组件为完整正文，截图置于正文与附加媒体之间。
-            return text_chain[:1] + chain + text_chain[1:]
+            return TweetMessageChain(
+                text_chain[:1] + chain + text_chain[1:],
+                required_images=required_images,
+                group_as_single_node=True,
+            )
 
         link_comp = self.tweet_link_component(tweet_info, username)
         if link_comp is not None:
@@ -1026,6 +1099,13 @@ class TweetMessageService:
                     chain, part, label,
                     video_max_size_mb=video_max_size_mb,
                 )
+
+    @staticmethod
+    def strip_quote_translation(tweet_info: dict) -> None:
+        """移除引用帖译文，供单列模式展示原文使用。"""
+        quote = tweet_info.get("quote")
+        if isinstance(quote, dict):
+            quote.pop("translated_text", None)
 
     async def prepare_screenshot_media(self, tweet_info: dict) -> dict:
         """头像始终走缓存，其他截图媒体仍按原代理预下载开关处理。"""

@@ -162,6 +162,18 @@
         "type": "bool",
         "default": false,
         "hint": "开启后 Agent 可按需读取本会话最近成功推送的文字摘要"
+      },
+      "twitter_link_reaction_enabled": {
+        "description": "解析推文链接时添加表情回应",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后，自动识别或 /推特解析 开始解析时，会先为触发消息添加表情回应，表示正在解析。仅 OneBot v11（QQ/NapCat、Lagrange）平台生效；添加失败时静默跳过，不影响解析。"
+      },
+      "twitter_link_reaction_emoji_id": {
+        "description": "解析中的表情 ID",
+        "type": "int",
+        "default": 289,
+        "hint": "QQ 表情 ID，默认 289（睁眼）；也可使用 124（OK）、76（赞）、66（爱心）。不同 OneBot 实现支持的表情可能不同，添加失败时只记录调试日志。"
       }
     }
   },
@@ -191,6 +203,14 @@
         "default": "zh",
         "hint": "填写语言代码，如 zh（简体中文）、ja（日语）、en（英语）。仅 FxTwitter 生效。",
         "condition": {"twitter_translate_method": "x"}
+      },
+      "twitter_translate_presentation": {
+        "description": "推文翻译呈现方式",
+        "type": "string",
+        "default": "replace",
+        "options": ["replace", "separate"],
+        "labels": ["替换原文（默认）", "译文单独成条"],
+        "hint": "replace=译文替换消息中的原文；separate=消息保留原文（截图模式保留原文截图），译文单独成条：开启“单条推文使用合并转发消息发送”时作为合并转发中的独立节点，否则单独发送一条消息。译文发送失败不会导致正文重复发送"
       },
       "twitter_translate_target_lang": {
         "condition": {"twitter_translate_method": "llm"},

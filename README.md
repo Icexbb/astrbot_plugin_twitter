@@ -184,9 +184,10 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_poll_max_tweets_per_user` | `5` | 每位推主每轮最多推送条数（有效范围 `1–500`） |
 | `twitter_text_render_mode` | `text` | 正文呈现方式：`text` 文字，`screenshot` 仿 X 截图，或 `both` 同时发送文字与截图 |
 | `twitter_translate_enabled` | `false` | 是否自动翻译推文正文 |
+| `twitter_translate_presentation` | `replace` | `replace` 译文替换原文；`separate` 消息保留原文，译文单独成条（合并转发时作为转发消息中的独立节点，否则单独发送一条消息） |
 
 <details>
-<summary><strong>展开查看完整配置项清单（共 4 组 30 项）</strong></summary>
+<summary><strong>展开查看完整配置项清单（共 4 组 34 项）</strong></summary>
 
 ### 1. 基础设置（数据源与网络）
 
@@ -197,7 +198,6 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_nitter_url` | 空 | 自定义 Nitter 镜像站地址，如 `https://nitter.net` |
 | `twitter_proxy` | 空 | 可选 HTTP / SOCKS5 代理，如 `http://127.0.0.1:7890` |
 | `twitter_pre_download_media` | `false` | 配置代理后预下载推文图片、视频封面及不超过 30 MB 的视频；失败时自动回退原始 URL |
-| `twitter_gif_media_type` | `video` | GIF 按视频发送，或通过 `image` 模式使用 ffmpeg 转为循环图片；失败时使用封面 |
 | `twitter_poll_interval` | `5` | 轮询间隔（分钟），建议不低于 `3` |
 | `twitter_poll_max_tweets_per_user` | `5` | 每位推主每轮最多按序推送条数（范围 `1–500`），剩余积压留待下轮 |
 
@@ -211,6 +211,7 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_screenshot_theme` | `dark` | 截图主题：`dark` 暗色或 `light` 亮色（仅截图模式生效） |
 | `twitter_send_media_separately` | `true` | 在正文或截图之外继续发送原图、视频及降级链接；关闭后仅保留正文或截图内预览 |
 | `twitter_image_quality` | `orig` | 图片清晰度：`orig` 原图，或 `large` 缩略图 |
+| `twitter_gif_media_type` | `video` | GIF 按视频发送，或通过 `image` 模式使用 ffmpeg 转为循环图片；失败时使用封面 |
 | `twitter_video_max_size_mb` | `256` | QQ 等非 Telegram 平台视频直发上限（MB），超限改发链接 |
 | `twitter_telegram_video_max_size_mb` | `50` | Telegram 视频直发上限（MB），详见上方平台差异说明 |
 | `twitter_collective_forward` | `false` | 轮询结束后统一发送；QQ 打包为合并转发，Telegram 逐帖发送（需同时开启 `twitter_use_node`） |
@@ -224,6 +225,8 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | `twitter_include_retweets` | `true` | 轮询与 `/推特测试` 时包含转帖；关闭后跳过转帖，测试时寻找最新非转帖 |
 | `twitter_deduplicate_retweets` | `false` | 同一原帖被多位订阅推主转发时，每个会话仅推送首次 |
 | `twitter_link_recognition_enabled` | `auto` | 链接解析模式：`auto` 自动识别、`command` 仅指令触发、`off` 关闭 |
+| `twitter_link_reaction_enabled` | `true` | 自动识别或 `/推特解析` 开始解析时，先为触发消息添加表情回应，表示正在解析；仅 OneBot v11（QQ/NapCat、Lagrange）平台生效，添加失败时静默跳过，不影响解析 |
+| `twitter_link_reaction_emoji_id` | `289` | QQ 表情 ID，默认 `289`（睁眼）；也可使用 `124`（OK）、`76`（赞）、`66`（爱心）。不同 OneBot 实现支持的表情可能不同，添加失败时只记录调试日志 |
 | `twitter_agent_query_enabled` | `false` | 允许 Agent 调用 `twitter_recent_pushes` 读取本会话最近推送摘要 |
 
 ### 4. 翻译设置
@@ -231,6 +234,7 @@ QQ 与 Telegram 共用相同的关注、测试与解析指令，投递与管理�
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `twitter_translate_enabled` | `false` | 开启后自动将推文正文翻译为目标语言 |
+| `twitter_translate_presentation` | `replace` | `replace` 译文替换原文；`separate` 消息保留原文，译文单独成条（合并转发时作为转发消息中的独立节点，否则单独发送一条消息） |
 | `twitter_translate_method` | `llm` | `llm` 使用大模型翻译，`x` 使用 X 自带翻译（旧配置默认使用 `llm`） |
 | `twitter_translate_native_lang` | `zh` | X 翻译目标语言代码（如 `zh`、`ja`、`en`；仅选择 `x` 时显示） |
 | `twitter_translate_target_lang` | `简体中文` | LLM 翻译目标语言（仅选择 `llm` 时显示） |

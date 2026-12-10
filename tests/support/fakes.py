@@ -38,6 +38,11 @@ class Video(_Component):
     def fromBase64(data, **kwargs):
         return Video(file=f"base64://{data}", **kwargs)
 
+    async def to_dict(self):
+        if str(self.file).startswith("base64://"):
+            raise OSError(36, "File name too long", str(self.file)[:64])
+        return {"type": "video", "data": {"file": self.file}}
+
     @staticmethod
     def fromURL(url):
         return Video(file=url)
